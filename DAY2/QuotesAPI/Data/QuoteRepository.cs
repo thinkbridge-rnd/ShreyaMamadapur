@@ -35,16 +35,19 @@ public sealed class QuoteRepository(
 
     public async Task<bool> DeleteAsync(int id, CancellationToken cancellationToken)
     {
-        int deleted = await db.Quotes
-            .Where(quote => quote.Id == id)
-            .ExecuteDeleteAsync(cancellationToken);
+        // The query filter skips quotes that are already deleted, so they return false.
+        var quote = await db.Quotes
+            .SingleOrDefaultAsync(quote => quote.Id == id, cancellationToken);
 
-        if (deleted == 0)
+        if (quote is null)
         {
             return false;
         }
 
-        logger.LogInformation("Deleted quote {QuoteId}", id);
+        quote.Delete();
+        await db.SaveChangesAsync(cancellationToken);
+
+        logger.LogInformation("Soft-deleted quote {QuoteId}", id);
         return true;
     }
 }

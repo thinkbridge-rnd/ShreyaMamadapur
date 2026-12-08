@@ -54,30 +54,19 @@ public static class QuoteEndpoints
         CreateQuoteRequest request, IQuoteRepository repository,
         CancellationToken cancellationToken)
     {
-        var errors = new Dictionary<string, string[]>();
+        var result = Quote.Create(request.Author, request.Text);
 
-        if (string.IsNullOrWhiteSpace(request.Author))
+        if (!result.IsSuccess)
         {
-            errors["author"] = ["Author is required."];
+            // Domain errors become the same 400 validation response as before.
+            return Results.ValidationProblem(result.Errors
+                .GroupBy(error => error.Field)
+                .ToDictionary(
+                    group => group.Key,
+                    group => group.Select(error => error.Message).ToArray()));
         }
 
-        if (string.IsNullOrWhiteSpace(request.Text))
-        {
-            errors["text"] = ["Quote text is required."];
-        }
-
-        if (errors.Count > 0)
-        {
-            return Results.ValidationProblem(errors);
-        }
-
-        var quote = new Quote
-        {
-            Author = request.Author!.Trim(),
-            Text = request.Text!.Trim()
-        };
-
-        var saved = await repository.AddAsync(quote, cancellationToken);
+        var saved = await repository.AddAsync(result.Quote!, cancellationToken);
         return Results.Created($"/api/quotes/{saved.Id}", saved);
     }
 

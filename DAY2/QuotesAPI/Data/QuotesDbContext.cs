@@ -17,6 +17,10 @@ public sealed class QuotesDbContext : DbContext
     {
         base.OnModelCreating(modelBuilder);
 
+        // Soft-deleted quotes are hidden from every ordinary query.
+        modelBuilder.Entity<Quote>()
+            .HasQueryFilter(quote => !quote.IsDeleted);
+
         var collections = modelBuilder.Entity<Collection>();
 
         collections.Property(collection => collection.Name)
