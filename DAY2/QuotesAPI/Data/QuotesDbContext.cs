@@ -13,9 +13,23 @@ public sealed class QuotesDbContext : DbContext
 
     public DbSet<Collection> Collections => Set<Collection>();
 
+    public DbSet<User> Users => Set<User>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+
+        var users = modelBuilder.Entity<User>();
+
+        users.Property(user => user.Email)
+            .IsRequired()
+            .HasMaxLength(User.MaxEmailLength);
+
+        users.HasIndex(user => user.Email)
+            .IsUnique();
+
+        users.Property(user => user.PasswordHash)
+            .IsRequired();
 
         var collections = modelBuilder.Entity<Collection>();
 

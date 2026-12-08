@@ -22,7 +22,7 @@ public sealed class CollectionClockTests : IDisposable
     public async Task AddingQuoteToCollectionUsesClockTimeForAddedAt()
     {
         using var factory = new WebApplicationFactory<Program>()
-            .WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+            .WithWebHostBuilder(builder => builder.UseRandomJwtKey().ConfigureTestServices(services =>
             {
                 // Swap the real clock for the fake one.
                 services.RemoveAll<IClock>();
@@ -34,7 +34,8 @@ public sealed class CollectionClockTests : IDisposable
                 services.AddDbContext<QuotesDbContext>(options =>
                     options.UseSqlite($"Data Source={_dbPath}"));
             }));
-        var client = factory.CreateClient();
+        // Creating a quote now requires a token.
+        var client = factory.CreateAuthorizedClient();
 
         var quoteResponse = await client.PostAsJsonAsync(
             "/api/quotes", new { author = "Shreya", text = "Start small." });

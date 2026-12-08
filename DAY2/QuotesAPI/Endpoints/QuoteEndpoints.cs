@@ -7,9 +7,9 @@ public static class QuoteEndpoints
         var quotes = app.MapGroup("/api/quotes");
 
         quotes.MapGet("", ListAsync);
-        quotes.MapPost("", CreateAsync);
+        quotes.MapPost("", CreateAsync).RequireAuthorization();
         quotes.MapGet("/{id:int}", GetAsync);
-        quotes.MapDelete("/{id:int}", DeleteAsync);
+        quotes.MapDelete("/{id:int}", DeleteAsync).RequireAuthorization();
 
         return quotes;
     }
@@ -52,7 +52,7 @@ public static class QuoteEndpoints
 
     private static async Task<IResult> CreateAsync(
         CreateQuoteRequest request, IQuoteRepository repository,
-        CancellationToken cancellationToken)
+        HttpResponse response, CancellationToken cancellationToken)
     {
         var errors = new Dictionary<string, string[]>();
 
@@ -78,7 +78,10 @@ public static class QuoteEndpoints
         };
 
         var saved = await repository.AddAsync(quote, cancellationToken);
-        return Results.Created($"/api/quotes/{saved.Id}", saved);
+
+        // The exercise expects 200 OK; the Location header still points to the new quote.
+        response.Headers.Location = $"/api/quotes/{saved.Id}";
+        return Results.Ok(saved);
     }
 
     private static async Task<IResult> GetAsync(

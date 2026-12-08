@@ -30,11 +30,16 @@ set "BASE_URL=http://localhost:5250"
 
 If your API prints a different port, update `BASE_URL` to match.
 
-### 1. Create a quote — 201 Created
+Creating and deleting quotes needs an access token in `TOKEN`. Follow
+[Day 2: JWT authentication](#day-2-jwt-authentication) to sign in first.
+
+### 1. Create a quote — 200 OK
 
 ```cmd
-curl.exe -i -X POST "%BASE_URL%/api/quotes" -H "Content-Type: application/json" -d "{\"author\":\"Shreya\",\"text\":\"Start small.\"}"
+curl.exe -i -X POST "%BASE_URL%/api/quotes" -H "Content-Type: application/json" -H "Authorization: Bearer %TOKEN%" -d "{\"author\":\"Shreya\",\"text\":\"Start small.\"}"
 ```
+
+The response body is the new quote, and the `Location` header points to it.
 
 Copy the `id` from the response. Run the next command, type that ID, and press Enter.
 
@@ -57,7 +62,7 @@ curl.exe -i "%BASE_URL%/api/quotes/%QUOTE_ID%"
 ### 4. Delete that quote — 204 No Content
 
 ```cmd
-curl.exe -i -X DELETE "%BASE_URL%/api/quotes/%QUOTE_ID%"
+curl.exe -i -X DELETE "%BASE_URL%/api/quotes/%QUOTE_ID%" -H "Authorization: Bearer %TOKEN%"
 ```
 
 Run the fetch command again to confirm it returns `404 Not Found`.
@@ -169,3 +174,76 @@ Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1
 
 The test uses its own temporary database and deletes it afterwards, so your
 local `quotes.db` isn't changed.
+
+## Day 2: JWT authentication
+
+Creating and deleting quotes now needs a signed-in user. Reading quotes is
+still public.
+
+| Endpoint | Token required? |
+| --- | --- |
+| `GET /api/quotes`, `GET /api/quotes/{id}` | No |
+| `POST /api/quotes`, `DELETE /api/quotes/{id}` | Yes |
+| `POST /api/auth/login` | No |
+
+### 1. Set the signing key (once per machine)
+
+Tokens are signed with HS256 using a 256-bit key. The key is never committed:
+`appsettings.json` holds only the issuer and audience. For local development,
+store the key with .NET user secrets, which live in your user profile, outside
+the repository. In PowerShell, from the folder containing `QuotesApi.csproj`:
+
+```powershell
+$bytes = New-Object byte[] 32
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+dotnet user-secrets set "Jwt:SigningKey" ([Convert]::ToBase64String($bytes))
+```
+
+Outside Development, set the `Jwt__SigningKey` environment variable instead.
+The app refuses to start if the key is missing or shorter than 32 bytes.
+
+### 2. Create a local test user
+
+```cmd
+dotnet run -- create-user you@example.com
+```
+
+The command asks for a password (at least 12 characters) without showing it,
+stores only its BCrypt hash in the `Users` table, and exits. Run it again with
+the same email to reset the password. The password is never passed on the
+command line, so it doesn't end up in your shell history.
+
+### 3. Sign in and call a protected endpoint
+
+Start the API with `dotnet run`, then in Command Prompt:
+
+```cmd
+curl.exe -i -X POST "%BASE_URL%/api/auth/login" -H "Content-Type: application/json" -d "{\"email\":\"you@example.com\",\"password\":\"<your password>\"}"
+```
+
+This command does include the password, so use a local test password only. A
+successful login returns `200 OK`:
+
+```json
+{"access_token":"<redacted>","refresh_token":"<redacted>","expires_in":900}
+```
+
+Copy the `access_token` value, then:
+
+```cmd
+set /p "TOKEN=Paste the access token: "
+curl.exe -i -X POST "%BASE_URL%/api/quotes" -H "Content-Type: application/json" -H "Authorization: Bearer %TOKEN%" -d "{\"author\":\"Shreya\",\"text\":\"Start small.\"}"
+```
+
+| Request | Result |
+| --- | --- |
+| No `Authorization` header | `401 Unauthorized`, `WWW-Authenticate: Bearer` |
+| Valid token | `200 OK` with the new quote and a `Location` header |
+| Expired token | `401 Unauthorized`, `WWW-Authenticate: Bearer error="invalid_token", error_description="The token expired at '...'"` |
+
+The access token lasts 15 minutes, with no grace period. The API checks its
+signature, issuer, audience and expiry.
+
+The `refresh_token` is a random value that the server doesn't store, and
+there is no refresh endpoint yet. In this exercise it can't be used for
+anything; when it expires, sign in again.

@@ -13,6 +13,7 @@ using QuotesApi;
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddInfrastructure();
+builder.Services.AddJwtAuthentication();
 
 var app = builder.Build();
 
@@ -24,6 +25,17 @@ await using (var scope = app.Services.CreateAsyncScope())
     await db.Database.MigrateAsync();
 }
 
+// dotnet run -- create-user you@example.com
+if (args is [CreateUserCommand.Name, var email])
+{
+    Environment.ExitCode = await CreateUserCommand.RunAsync(app.Services, email);
+    return;
+}
+
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapAuthEndpoints();
 app.MapQuoteEndpoints();
 app.MapCollectionEndpoints();
 
