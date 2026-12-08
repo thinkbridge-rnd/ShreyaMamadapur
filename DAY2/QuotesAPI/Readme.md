@@ -4,9 +4,8 @@ A .NET 10 minimal API that stores quotes in SQLite using EF Core. The app
 applies pending database migrations at startup.
 
 - **Day 1:** quote endpoints and the `Collection` aggregate.
-- **Day 2:** dependency injection with an injectable `IClock`, service
-  lifetimes, and a test that uses a fake clock
-  (see [Day 2](#day-2-dependency-injection-and-a-testable-clock)).
+- **Day 2, Task 4:** a rich `Quote` model with a factory method, fixed text,
+  and soft deletion (see [Rich Quote model](#day-2-task-4-rich-quote-model)).
 
 ## Run locally
 
@@ -16,13 +15,11 @@ From the folder containing `QuotesApi.csproj`:
 dotnet run
 ```
 
-Leave the app running. Open a second PowerShell window for the tests below.
-If the app prints a different port, update `$baseUrl`.
+Leave the app running and open a second window for the commands below.
 
-## Test the four endpoints in Command Prompt
+## Test the quote endpoints in Command Prompt
 
-Run `dotnet run` from the folder containing `QuotesApi.csproj`. Leave it
-running and open a second **Command Prompt** window for the commands below.
+Open a **Command Prompt** window and set the base URL:
 
 ```cmd
 set "BASE_URL=http://localhost:5250"
@@ -60,7 +57,9 @@ curl.exe -i "%BASE_URL%/api/quotes/%QUOTE_ID%"
 curl.exe -i -X DELETE "%BASE_URL%/api/quotes/%QUOTE_ID%"
 ```
 
-Run the fetch command again to confirm it returns `404 Not Found`.
+Run the fetch command again to confirm it returns `404 Not Found`. The quote
+is soft-deleted: its row stays in the database, but the API no longer returns
+it.
 
 ## Test the collection endpoints in Command Prompt
 
@@ -113,47 +112,59 @@ curl.exe -i -X DELETE "%BASE_URL%/api/collections/%COLLECTION_ID%/items/%QUOTE_I
 
 Run the remove command again to confirm it returns `404 Not Found`.
 
-## Day 2: Dependency injection and a testable clock
+## Day 2, Task 4: Rich Quote model
 
-### `IClock` instead of reading the system time directly
+For the reasons behind this design, see [WHY.md](WHY.md).
 
-Code that calls `DateTimeOffset.UtcNow` directly can't be tested with a known
-time. The API now reads the current time through an injected clock:
+### Creating a quote
 
-- `Services/IClock.cs` — the interface (`DateTimeOffset UtcNow { get; }`).
-- `Services/SystemClock.cs` — the production clock; returns `DateTimeOffset.UtcNow`.
-- `Services/CollectionItemService.cs` — handles "add a quote to a collection".
-  It receives `ICollectionRepository`, `IQuoteRepository` and `IClock` through
-  its constructor and calls `collection.AddItem(quoteId, clock.UtcNow)`.
+`Quote.Create(author, text)` is the only way to make a new quote. It trims
+both values, then checks them:
 
-`Collection` is an EF Core entity, so DI doesn't create it and can't inject
-into it. Instead, `Collection.AddItem(quoteId, addedAt)` receives the time from
-the service. The aggregate rules (name length, 50-item limit, no duplicates)
-still live in `Collection`, and the HTTP responses are unchanged.
+- the author must be 1–200 characters;
+- the text must be 1–1,000 characters.
 
-### Service lifetimes
+If both values are valid, it returns the new quote. If not, it returns
+domain errors instead of a quote, one for each field that failed.
 
-All registrations are in `Extensions/InfrastructureExtensions.cs`.
+`POST /api/quotes` calls `Quote.Create`. Domain errors become the same
+`400 Bad Request` validation response as before, with errors under `author`
+and `text`:
 
-| Lifetime | Registration | Why |
-| --- | --- | --- |
-| Singleton | `IClock` → `SystemClock` | Holds no state and is safe to share, so one instance serves the whole app. |
-| Scoped | `QuotesDbContext`, `IQuoteRepository`, `ICollectionRepository` | The DbContext tracks the entities loaded during one request, so each HTTP request gets its own; the repositories share it. |
-| Transient | `CollectionItemService` | Holds no state and is cheap to create, so a new instance each time is fine. It only runs inside a request, so it can use the scoped repositories. |
+- **Blank values:** "Author is required." and "Quote text is required."
+- **Values that are too long:** "Author must be at most 200 characters." and
+  "Quote text must be at most 1000 characters."
 
-### How the clock is supplied
+### Quote text stays fixed
 
-- **Production:** when `POST /api/collections/{id}/items` runs, ASP.NET Core
-  creates `CollectionItemService` and passes the shared `SystemClock` into its
-  constructor.
-- **Tests:** `QuotesApi.Tests/CollectionClockTests.cs` starts the real API with
-  `WebApplicationFactory<Program>`. `ConfigureTestServices` replaces `IClock`
-  with a `FakeClock` that always returns `2026-01-15T09:30:00Z` and points EF
-  Core at a temporary SQLite file. The test creates a quote and a collection,
-  adds the quote, and checks that `addedAt` equals the fixed time, both in
-  the API response and in the database.
+`Quote` has no public setters and no method that changes the text. Once a
+quote is created, its text can't be edited. Code outside the class can't skip
+the rules, either: it can't build a quote except through `Quote.Create`.
 
-### Run the test
+### Soft deletion
+
+`DELETE /api/quotes/{id}` calls `quote.Delete()`, which marks the quote as
+deleted. The row stays in the database.
+
+Normal reads leave deleted quotes out, using an EF Core query filter in
+`QuotesDbContext`:
+
+- `GET /api/quotes` doesn't list them;
+- `GET /api/quotes/{id}` returns `404 Not Found`;
+- deleting the same quote again returns `404 Not Found`;
+- a deleted quote can't be added to a collection (`404 Not Found`).
+
+The deleted flag isn't part of the JSON response, so the response shape hasn't
+changed.
+
+### Migration for existing quotes
+
+The `AddQuoteSoftDelete` migration adds an `IsDeleted` column to the `Quotes`
+table. Existing rows get `false`, so every quote that was already there stays
+visible. The app applies the migration automatically the next time it starts;
+there's nothing to run by hand.
+
+## Run the tests
 
 From the folder containing `QuotesApi.csproj`:
 
@@ -161,11 +172,21 @@ From the folder containing `QuotesApi.csproj`:
 dotnet test QuotesApi.Tests
 ```
 
-Expected result:
+Result from the previous run:
 
 ```text
-Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1
+Passed!  - Failed:     0, Passed:    12, Skipped:     0, Total:    12, Duration: 3 s - QuotesApi.Tests.dll (net10.0)
 ```
 
-The test uses its own temporary database and deletes it afterwards, so your
-local `quotes.db` isn't changed.
+The tests cover:
+
+- `Quote.Create`: trimming, the 200 and 1,000 character limits, blank values,
+  and the soft-delete flag;
+- the API: validation errors, soft deletion keeping the row while hiding the
+  quote, and deleted quotes not being addable to a collection;
+- the migration: a database created before this change still loads its
+  quotes;
+- an existing collection test.
+
+Each test uses its own temporary database, so your local `quotes.db` isn't
+changed.
