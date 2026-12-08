@@ -14,11 +14,14 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.11" />
   </ItemGroup>
 
-  <!-- The test project lives in a subfolder; keep its files out of the API build. -->
+  <!-- The test projects live in subfolders; keep their files out of the API build. -->
   <ItemGroup>
     <Compile Remove="QuotesApi.Tests/**" />
     <Content Remove="QuotesApi.Tests/**" />
     <None Remove="QuotesApi.Tests/**" />
+    <Compile Remove="Tests.Domain/**" />
+    <Content Remove="Tests.Domain/**" />
+    <None Remove="Tests.Domain/**" />
   </ItemGroup>
 
 </Project>

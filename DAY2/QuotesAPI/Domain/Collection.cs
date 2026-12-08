@@ -49,8 +49,11 @@ public sealed class Collection
         _items.Add(new CollectionItem(quoteId, addedAt));
     }
 
-    public bool RemoveItem(int quoteId)
+    public void RemoveItem(int quoteId)
     {
-        return _items.RemoveAll(item => item.QuoteId == quoteId) > 0;
+        if (_items.RemoveAll(item => item.QuoteId == quoteId) == 0)
+        {
+            throw new CollectionItemNotFoundException(quoteId);
+        }
     }
 }

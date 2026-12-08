@@ -61,7 +61,16 @@ public static class CollectionEndpoints
         CancellationToken cancellationToken)
     {
         var collection = await repository.GetByIdAsync(id, cancellationToken);
-        if (collection is null || !collection.RemoveItem(quoteId))
+        if (collection is null)
+        {
+            return Results.NotFound();
+        }
+
+        try
+        {
+            collection.RemoveItem(quoteId);
+        }
+        catch (CollectionItemNotFoundException)
         {
             return Results.NotFound();
         }
