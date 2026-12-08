@@ -112,7 +112,7 @@ public sealed class AuthTests : IDisposable
         var issuedEarlier = new TokenService(
             factory.Services.GetRequiredService<IOptions<JwtOptions>>(),
             new FakeClock(DateTimeOffset.UtcNow.AddMinutes(-16)));
-        string expired = issuedEarlier.CreateTokens(new User(Email, "unused")).AccessToken;
+        string expired = issuedEarlier.CreateAccessToken(new User(Email, "unused"));
         var client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", expired);
 

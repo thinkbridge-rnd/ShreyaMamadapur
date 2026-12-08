@@ -15,6 +15,8 @@ public sealed class QuotesDbContext : DbContext
 
     public DbSet<User> Users => Set<User>();
 
+    public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -30,6 +32,28 @@ public sealed class QuotesDbContext : DbContext
 
         users.Property(user => user.PasswordHash)
             .IsRequired();
+
+        var refreshTokens = modelBuilder.Entity<RefreshToken>();
+
+        refreshTokens.Property(token => token.TokenHash)
+            .IsRequired()
+            .HasMaxLength(64);
+
+        refreshTokens.HasIndex(token => token.TokenHash)
+            .IsUnique();
+
+        refreshTokens.HasIndex(token => token.FamilyId);
+
+        refreshTokens.Property(token => token.ReplacedByTokenHash)
+            .HasMaxLength(64);
+
+        refreshTokens.Property(token => token.RevokedReason)
+            .HasMaxLength(20);
+
+        refreshTokens.HasOne<User>()
+            .WithMany()
+            .HasForeignKey(token => token.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
 
         var collections = modelBuilder.Entity<Collection>();
 

@@ -49,6 +49,7 @@ public static class AuthExtensions
 
         services.AddScoped<IUserRepository, UserRepository>();
         services.AddSingleton<TokenService>();
+        services.AddScoped<RefreshTokenService>();
 
         return services;
     }

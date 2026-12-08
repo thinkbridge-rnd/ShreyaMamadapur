@@ -1,17 +1,19 @@
-# Quotes API: JWT authentication
+# Quotes API: Refresh token rotation
 
 A .NET 10 minimal API that stores quotes in SQLite using EF Core. This branch
 adds JWT bearer authentication: reading quotes is public, and creating or
-deleting quotes needs an access token from `POST /api/auth/login`.
+deleting quotes needs an access token from `POST /api/auth/login`. Refresh
+tokens are rotated on every use, and reusing an old one ends the whole login.
 
-The app applies pending database migrations at startup, including the one that
-creates the `Users` table.
+The app applies pending database migrations at startup, including the ones that
+create the `Users` and `RefreshTokens` tables.
 
 ## Endpoints
 
 | Endpoint | Token required? |
 | --- | --- |
 | `POST /api/auth/login` | No |
+| `POST /api/auth/refresh`, `POST /api/auth/logout` | No; send the refresh token in the body |
 | `GET /api/quotes`, `GET /api/quotes/{id}` | No |
 | `POST /api/quotes`, `DELETE /api/quotes/{id}` | Yes, `Authorization: Bearer <access token>` |
 | `/api/collections` endpoints | No |
@@ -87,9 +89,64 @@ Wrong credentials return `401 Unauthorized`.
   `POST` and `DELETE /api/quotes`. It lasts 15 minutes (`expires_in` is 900
   seconds), with no grace period. The API checks its signature, issuer,
   audience and expiry.
-- **`refresh_token`**: a random value that the server doesn't store. The
-  refresh endpoint is not implemented, so this token can't be used for
-  anything. When the access token expires, sign in again.
+- **`refresh_token`**: exchange it at `POST /api/auth/refresh` for a new
+  access token and a new refresh token. It lasts 7 days and works only once
+  (see the next section).
+
+## Refresh and log out
+
+The examples use placeholders such as `<refresh-token-A>`. In your own session,
+use the values you received, for example `$login.refresh_token`.
+
+### Refresh: exchange token A for token B
+
+```powershell
+$refreshBody = @{ refresh_token = "<refresh-token-A>" } | ConvertTo-Json -Compress
+$refreshed = $refreshBody | curl.exe -s -X POST "$baseUrl/api/auth/refresh" -H "Content-Type: application/json" --data-binary "@-" | ConvertFrom-Json
+$token = $refreshed.access_token
+```
+
+A successful refresh returns `200 OK` with a new pair of tokens, in the same
+shape as login:
+
+```json
+{"access_token":"<new-access-token>","refresh_token":"<refresh-token-B>","expires_in":900}
+```
+
+An unknown, expired, revoked or reused refresh token gets the same response:
+`401 Unauthorized` with a ProblemDetails body titled "Invalid refresh token".
+
+### Log out
+
+```powershell
+$logoutBody = @{ refresh_token = "<refresh-token-B>" } | ConvertTo-Json -Compress
+$logoutBody | curl.exe -s -i -X POST "$baseUrl/api/auth/logout" -H "Content-Type: application/json" --data-binary "@-"
+```
+
+Logout returns 204 No Content when you send a non-blank refresh token, even if it’s unknown or already revoked. A missing or blank refresh_token returns 400 Bad Request.
+
+### How the tokens behave
+
+| Token | Lifetime | Stored by the server? |
+| --- | --- | --- |
+| Access token (JWT) | 15 minutes | No. The API checks its signature, issuer, audience and expiry. |
+| Refresh token | 7 days | Only as a SHA-256 hash, never the token itself. |
+
+- **Rotation.** Each refresh replaces the token you send. Exchanging A gives
+  you B, and A stops working. The server records that A was replaced by B (by
+  B's hash) and that both belong to the same login. Every refresh token from
+  one login forms a chain.
+- **Reuse.** If A is sent again after it has been exchanged, the API treats it
+  as a stolen copy: it rejects the request and revokes every active token in
+  that chain, so B stops working too. Sign in again to start a new chain. The
+  API logs a security warning with the user and chain IDs, but never the token
+  values.
+- **Sent twice at the same time.** If two requests send A at the same moment,
+  only one gets new tokens. Revoking A, linking it to B and storing B happen in
+  one database transaction that only one request can complete. The other
+  request finds A already used, so it counts as reuse: it gets `401` and the
+  chain is revoked, including the B the first request just received. A client
+  that sends the same refresh twice by accident is therefore signed out.
 
 ## Create a quote: the three cases
 
@@ -173,18 +230,20 @@ curl.exe -s -i -X DELETE "$baseUrl/api/quotes/1" -H "Authorization: Bearer $toke
 dotnet test QuotesApi.Tests
 ```
 
-Verified result:
-
-```text
-Passed!  - Failed:     0, Passed:     6, Skipped:     0, Total:     6, Duration: 9 s - QuotesApi.Tests.dll (net10.0)
-```
+Reported result: **12 tests, 12 passed, 0 failed.**
 
 The tests cover:
 - login returning a 15-minute HS256 token with the right issuer and audience;
 - `401` for a wrong password or unknown email;
 - `401` for `POST` and `DELETE` without a token, while `GET` stays public;
 - `200` for `POST` and `204` for `DELETE` with a valid token;
-- `401` with an "expired" `WWW-Authenticate` header for an expired token;
+- `401` with an "expired" `WWW-Authenticate` header for an expired access token;
+- refresh rotating A to B, with only hashes stored and B lasting 7 days;
+- `401` for an expired (after 7 days) or unknown refresh token;
+- logout revoking the refresh token;
+- reusing A after it was exchanged, which makes B unusable too and logs one
+  security warning without token values;
+- 10 simultaneous refreshes with the same token, of which exactly one succeeds;
 - an existing collection test.
 
 Each test creates its own random signing key and a temporary database, so it

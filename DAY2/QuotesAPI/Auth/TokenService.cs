@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.JsonWebTokens;
@@ -15,7 +14,9 @@ public sealed class TokenService(IOptions<JwtOptions> options, IClock clock)
 {
     private static readonly JsonWebTokenHandler Handler = new();
 
-    public LoginResponse CreateTokens(User user)
+    public static int ExpiresInSeconds => (int)JwtOptions.AccessTokenLifetime.TotalSeconds;
+
+    public string CreateAccessToken(User user)
     {
         JwtOptions jwt = options.Value;
         DateTime now = clock.UtcNow.UtcDateTime;
@@ -37,14 +38,6 @@ public sealed class TokenService(IOptions<JwtOptions> options, IClock clock)
                 new SymmetricSecurityKey(jwt.GetKeyBytes()), SecurityAlgorithms.HmacSha256)
         };
 
-        return new LoginResponse(
-            Handler.CreateToken(descriptor),
-            CreateRefreshToken(),
-            (int)JwtOptions.AccessTokenLifetime.TotalSeconds);
+        return Handler.CreateToken(descriptor);
     }
-
-    // An opaque random value. It is not stored and there is no refresh endpoint
-    // yet, so in this exercise the server cannot redeem it for anything.
-    private static string CreateRefreshToken() =>
-        Base64UrlEncoder.Encode(RandomNumberGenerator.GetBytes(32));
 }

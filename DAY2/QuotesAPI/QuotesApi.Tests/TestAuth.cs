@@ -18,11 +18,11 @@ public static class TestAuth
     public static HttpClient CreateAuthorizedClient(this WebApplicationFactory<Program> factory)
     {
         var client = factory.CreateClient();
-        var tokens = new TokenService(
+        string accessToken = new TokenService(
                 factory.Services.GetRequiredService<IOptions<JwtOptions>>(), new SystemClock())
-            .CreateTokens(new User("tester@example.com", "not-a-real-hash"));
+            .CreateAccessToken(new User("tester@example.com", "not-a-real-hash"));
         client.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", tokens.AccessToken);
+            new AuthenticationHeaderValue("Bearer", accessToken);
         return client;
     }
 }
