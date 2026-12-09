@@ -1,0 +1,26 @@
+name: Day 3 Quotes API CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'DAY3/QuotesAPI/end-to-end/**'
+      - '.github/workflows/day3-end-to-end.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  integration-tests:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Run Quotes API integration tests
+        run: dotnet test DAY3/QuotesAPI/end-to-end/QuotesApi.Tests/QuotesApi.Tests.csproj --configuration Release
