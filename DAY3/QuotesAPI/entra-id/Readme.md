@@ -1,8 +1,9 @@
-# Quotes API: JWT authentication
+# Quotes API with Microsoft Entra ID
 
-A .NET 10 minimal API that stores quotes in SQLite using EF Core. This branch
-adds JWT bearer authentication: reading quotes is public, and creating or
-deleting quotes needs an access token from `POST /api/auth/login`.
+Day 3 adds Microsoft Entra ID to the existing .NET 10 Quotes API. Entra users
+can call the protected identity endpoint. Internal users continue to get JWTs
+from the API for creating and deleting quotes. The app uses SQLite and EF Core.
+
 
 The app applies pending database migrations at startup, including the one that
 creates the `Users` table.
@@ -13,13 +14,14 @@ creates the `Users` table.
 | --- | --- |
 | `POST /api/auth/login` | No |
 | `GET /api/quotes`, `GET /api/quotes/{id}` | No |
-| `POST /api/quotes`, `DELETE /api/quotes/{id}` | Yes, `Authorization: Bearer <access token>` |
+| `POST /api/quotes`, `DELETE /api/quotes/{id}` | Internal JWT from `/api/auth/login` (an Entra token gets `403`) |
 | `/api/collections` endpoints | No |
+| `GET /api/me` | Entra access token with `access_as_user` (an internal JWT gets `403`) |
 
 ## Setup
 
 Run these commands in PowerShell from the folder containing `QuotesApi.csproj`
-(`DAY2/QuotesAPI`).
+(`DAY3/QuotesAPI/entra-id` in the repository).
 
 ### 1. Set the signing key (once per machine)
 
@@ -40,7 +42,7 @@ already have, run `dotnet user-secrets set "Jwt:SigningKey" "<base64-signing-key
 Outside Development, set the `Jwt__SigningKey` environment variable instead.
 The app refuses to start if the key is missing or shorter than 32 bytes.
 
-### 2. Create a local user
+### 2. Create a local user (for internal JWT testing)
 
 ```powershell
 dotnet run -- create-user you@example.com
@@ -51,7 +53,33 @@ stores only its BCrypt hash in the `Users` table, and exits. Run it again with
 the same email to reset the password. The password is never passed on the
 command line, so it doesn't end up in your shell history.
 
-### 3. Start the API
+### 3. Configure Microsoft Entra ID
+
+In the Quotes API app registration, copy the **Directory (tenant) ID** and
+**Application (client) ID** from **Overview**. Under **Expose an API**, add the
+delegated scope `access_as_user` and copy its full value, usually
+`api://<api-client-id>/access_as_user`. In the API registration manifest, set
+`api.requestedAccessTokenVersion` to `2`.
+
+Save the IDs from the API registration in local user secrets:
+
+```powershell
+dotnet user-secrets set "EntraId:TenantId" "<tenant-id>"
+dotnet user-secrets set "EntraId:ClientId" "<api-client-id>"
+```
+
+`appsettings.json` keeps both values empty, so they stay out of the repository.
+The app refuses to start unless both are set to GUIDs.
+
+The default `Bearer` scheme reads each token's issuer without trusting it. A
+token issued by `https://login.microsoftonline.com/<tenant-id>/v2.0` goes to the
+Entra handler; everything else, including a request with no token, goes to the
+internal JWT handler. The selected handler then checks the signature, issuer,
+audience and expiry. The Entra handler gets signing keys from the tenant's
+OpenID Connect metadata and expects the API client ID as the audience.
+`GET /api/me` also requires `access_as_user` in the token's `scp` claim.
+
+### 4. Start the API
 
 ```powershell
 dotnet run
@@ -65,7 +93,52 @@ same folder for the next steps.
 $baseUrl = "http://localhost:5250"
 ```
 
-## Sign in
+## Verify Entra authentication
+
+With the API running, run this in the second PowerShell window. Use the URL the
+API printed, your tenant ID, and the full scope from step 3:
+
+```powershell
+$baseUrl = 'http://localhost:5250'
+$tenantId = '<tenant-id>'
+$scope = 'api://<api-client-id>/access_as_user'
+
+# Expected: 401 Unauthorized
+curl.exe -i "$baseUrl/api/me"
+
+az login --tenant $tenantId --scope $scope --allow-no-subscriptions
+
+$entraToken = az account get-access-token --tenant $tenantId --scope $scope --query accessToken -o tsv
+if ($LASTEXITCODE -ne 0 -or -not $entraToken) {
+    throw 'Azure CLI did not return an access token.'
+}
+
+# Expected: 200 OK
+curl.exe -i "$baseUrl/api/me" -H "Authorization: Bearer $entraToken"
+```
+
+If Azure CLI prompts for a tenant selection, accept the selected tenant. If
+Entra returns `AADSTS65001`, run `az logout`, repeat the scoped `az login`, and
+accept the consent prompt. If your tenant requires approval, ask an Entra
+administrator to authorize Microsoft Azure CLI
+(`04b07795-8ddb-461a-bbee-02f9e1bf7b46`) for `access_as_user`.
+
+In the live PowerShell test, the request without a token returned
+`401 Unauthorized` and the request with the Entra token returned `200 OK`.
+Selected fields from the `200` response:
+
+```json
+{"authenticatedBy":"entra-id","scopes":"access_as_user"}
+```
+
+The full response also contains `name`, `preferredUsername`, `objectId` and
+`tenantId`. Redact them, and never paste the token, when sharing test output.
+
+The automated tests also confirm that an internal JWT gets `403 Forbidden` on
+`/api/me`, and an Entra token gets `403 Forbidden` when creating or deleting a
+quote: quote writes still require the internal JWT.
+
+## Sign in with the internal JWT
 
 ```powershell
 $password = [Net.NetworkCredential]::new("", (Read-Host "Password" -AsSecureString)).Password
@@ -96,7 +169,7 @@ Wrong credentials return `401 Unauthorized`.
 All three requests send the same payload:
 
 ```powershell
-$quote = '{"author":"Shreya","text":"Start small."}'
+$quote = '{"author":"Anonymous","text":"Start small."}'
 ```
 
 These responses were recorded from the running API, with tokens redacted.
@@ -129,7 +202,7 @@ Server: Kestrel
 Location: /api/quotes/1
 Transfer-Encoding: chunked
 
-{"id":1,"author":"Shreya","text":"Start small."}
+{"id":1,"author":"Anonymous","text":"Start small."}
 ```
 
 ### 3. Expired token: 401 Unauthorized
@@ -173,11 +246,7 @@ curl.exe -s -i -X DELETE "$baseUrl/api/quotes/1" -H "Authorization: Bearer $toke
 dotnet test QuotesApi.Tests
 ```
 
-Verified result:
-
-```text
-Passed!  - Failed:     0, Passed:     6, Skipped:     0, Total:     6, Duration: 9 s - QuotesApi.Tests.dll (net10.0)
-```
+Day 3 implementation verification reported 14 passing tests.
 
 The tests cover:
 - login returning a 15-minute HS256 token with the right issuer and audience;
@@ -185,7 +254,7 @@ The tests cover:
 - `401` for `POST` and `DELETE` without a token, while `GET` stays public;
 - `200` for `POST` and `204` for `DELETE` with a valid token;
 - `401` with an "expired" `WWW-Authenticate` header for an expired token;
-- an existing collection test.
+- collection behavior;
+- Entra scope checks, invalid tokens, and internal-only quote writes.
 
-Each test creates its own random signing key and a temporary database, so it
-doesn't need user secrets and doesn't change your local `quotes.db`.
+The tests use local signing keys and temporary databases. The Entra tests use locally signed tokens. Use the live check above to verify your tenant setup.
