@@ -1,0 +1,57 @@
+Day 3 Task 1 — Quotes API Entra ID test commands
+1. One-time Entra setup
+In the Quotes API app registration, expose the access_as_user scope and configure the API to issue v2 access tokens. Copy these values:
+- Directory (tenant) ID from Overview
+- Application (client) ID from Overview
+- Full scope from Expose an API, usually api://<api-client-id>/access_as_user
+2. Terminal 1 — Build, test, and start the API
+Use the Day 3 folder you tested. If you’ve already copied it into your Git checkout, use that path instead.
+Set-Location 'D:\Company\ThinkSchool\day-3\QuotesAPI\entra-id'
+
+dotnet build .\QuotesApi.csproj
+dotnet test .\QuotesApi.Tests
+Save the Entra settings locally. You only need to do this once for the project’s user-secrets store.
+$tenantId = '<Directory (tenant) ID>'
+$apiClientId = '<Quotes API Application (client) ID>'
+
+dotnet user-secrets set "EntraId:TenantId" $tenantId --project .\QuotesApi.csproj
+dotnet user-secrets set "EntraId:ClientId" $apiClientId --project .\QuotesApi.csproj
+If the API needs a local Jwt:SigningKey, generate a temporary one in this terminal. This is for the original internal JWT handler.
+$keyBytes = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($keyBytes)
+$rng.Dispose()
+$env:Jwt__SigningKey = [Convert]::ToBase64String($keyBytes)
+Start the API and leave this terminal running:
+dotnet run --project .\QuotesApi.csproj
+3. Terminal 2 — Verify 401 without a token and 200 with Entra
+Use the URL from the Now listening on line. Enter the tenant ID and full scope again because this is a separate terminal.
+$baseUrl = 'http://localhost:5250'
+$tenantId = '<Directory (tenant) ID>'
+$scope = 'api://<api-client-id>/access_as_user'
+
+# Expected: 401 Unauthorized
+curl.exe -i "$baseUrl/api/me"
+
+# Request the Quotes API scope during sign-in
+az login --tenant $tenantId --scope $scope --allow-no-subscriptions
+If Azure CLI shows the tenant selection screen, press Enter to keep the selected tenant. If you hit AADSTS65001 again, run az logout and retry the scoped sign-in. Accept the permission prompt if one appears.
+$entraToken = az account get-access-token `
+    --tenant $tenantId `
+    --scope $scope `
+    --query accessToken -o tsv
+
+if ($LASTEXITCODE -ne 0 -or -not $entraToken) {
+    throw 'Azure CLI did not return an access token. Check the error above.'
+}
+
+# Expected: 200 OK, with "authenticatedBy":"entra-id"
+curl.exe -i "$baseUrl/api/me" -H "Authorization: Bearer $entraToken"
+4. Optional — Confirm Entra callers can’t create quotes
+# Expected: 403 Forbidden
+'{"author":"Shreya","text":"Day 3 auth test"}' |
+    curl.exe -i -X POST "$baseUrl/api/quotes" `
+        -H "Content-Type: application/json" `
+        -H "Authorization: Bearer $entraToken" `
+        --data-binary "@-"
+For the submission, save the successful /api/me command and its 200 OK result. Keep $entraToken as a variable, redact your email and identifiers from the response, and include the relevant code from Program.cs and Extensions/AuthExtensions.cs. Add your GitHub link once your commit lands on main.
