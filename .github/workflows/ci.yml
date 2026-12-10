@@ -1,0 +1,67 @@
+name: QuotesAPI CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: DAY4/QuotesAPI/wireCI
+
+jobs:
+  build-and-test:
+    name: QuotesAPI build, tests and coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore
+      - run: dotnet build --no-restore
+      - name: Test and collect coverage
+        id: tests
+        run: dotnet test --no-build --logger "trx;LogFileName=test-results.trx" --collect:"XPlat Code Coverage"
+      - name: Upload test results and coverage
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: quotesapi-test-results-and-coverage
+          path: |
+            DAY4/QuotesAPI/wireCI/**/TestResults/**/*.trx
+            DAY4/QuotesAPI/wireCI/**/TestResults/**/coverage.cobertura.xml
+          if-no-files-found: error
+      - name: Require at least 70% line coverage
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          reports = sorted(Path('.').glob('*/TestResults/**/coverage.cobertura.xml'))
+          if not reports:
+              raise SystemExit('No Cobertura coverage reports found.')
+
+          # Count each source line once across all test projects.
+          lines = set()
+          covered = set()
+          for report in reports:
+              root = ElementTree.parse(report).getroot()
+              for cls in root.findall('./packages/package/classes/class'):
+                  for line in cls.findall('./lines/line'):
+                      key = (cls.attrib['filename'], int(line.attrib['number']))
+                      lines.add(key)
+                      if int(line.attrib['hits']) > 0:
+                          covered.add(key)
+
+          if not lines:
+              raise SystemExit('The coverage reports contain no executable lines.')
+
+          print(f'Line coverage: {len(covered) / len(lines):.2%} ({len(covered)}/{len(lines)})')
+          if len(covered) * 100 < len(lines) * 70:
+              raise SystemExit('Line coverage is below 70%.')
+          PY
