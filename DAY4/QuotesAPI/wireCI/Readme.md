@@ -1,4 +1,193 @@
-## Day 3 Task 6 — Integration Testing with WebApplicationFactory
+## Day 4 Task 1: Wire CI with GitHub Actions
+
+This folder is a copy of the Day 3 Task 7 project
+(`DAY3/QuotesAPI/testcontainers-mssql`). It holds the API, its SQLite and SQL
+Server migrations, and all four test projects. `QuotesApi.sln` includes every
+project, so one `dotnet test` runs all four suites, including the SQL Server
+suite.
+
+The workflow is [`.github/workflows/ci.yml`](../../../.github/workflows/ci.yml)
+at the repository root. Its job, **`QuotesAPI build, tests and coverage`**, is
+the status check that the `main` ruleset requires.
+
+| Setting | Value |
+| --- | --- |
+| Triggers | A push to any branch, and a pull request to `main` |
+| Runner | `ubuntu-24.04`, which has Docker preinstalled for Testcontainers |
+| SDK | .NET 10 (`10.0.x`) |
+| Steps | `dotnet restore`, `dotnet build --no-restore`, then `dotnet test --no-build --logger "trx;LogFileName=test-results.trx" --collect:"XPlat Code Coverage"` |
+| SQL Server | No service container. The xUnit fixture starts `mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04` with Testcontainers. The workflow checks Docker first. |
+| Artifact | `quotesapi-test-results-and-coverage`: each test project's TRX and Cobertura reports. It is uploaded even when tests fail. |
+
+**When CI fails.** The job fails if:
+
+- any test fails;
+- any of the four test projects is missing its TRX or Cobertura report;
+- any project ran no tests, or left tests not executed (this proves the SQL
+  Server suite really ran);
+- combined line coverage is below 70%.
+
+Combined coverage counts each source line once across all suites: a line
+counts as covered if any suite runs it. The job summary shows a table of
+results for each project and the combined coverage.
+
+Run the same steps locally from this folder. The SQL Server suite needs a
+running Docker engine.
+
+```powershell
+dotnet restore
+dotnet build --no-restore
+dotnet test --no-build --logger "trx;LogFileName=test-results.trx" --collect:"XPlat Code Coverage"
+```
+
+---
+
+## Day 3 Task 7: SQL Server Integration Tests with Testcontainers
+
+`Quotes.Tests.SqlServer` runs the real API against **SQL Server 2022 in Docker**.
+Testcontainers starts the container. The Task 6 SQLite suite still runs
+unchanged, as do the unit tests and the `QuotesApi.Tests` suite.
+
+**GitHub link:** _pending, to be added after the push._
+
+### Files changed
+
+| File | Change |
+| --- | --- |
+| [QuotesApi.csproj](QuotesApi.csproj) | Edited: excludes the new `Quotes.Tests.SqlServer` and `SqlServerMigrations` folders from the API build. No package or code changes to the API. |
+| [SqlServerMigrations/QuotesApi.SqlServerMigrations.csproj](SqlServerMigrations/QuotesApi.SqlServerMigrations.csproj) | New: a separate project for the SQL Server migration set. It references `Microsoft.EntityFrameworkCore.SqlServer` 10.0.11, the same version as the API's SQLite provider. |
+| [SqlServerMigrations/SqlServerMigrationsAssembly.cs](SqlServerMigrations/SqlServerMigrationsAssembly.cs) | New: provides the assembly name that the test host passes to `MigrationsAssembly(...)`, plus a design-time factory for `dotnet ef`. |
+| [SqlServerMigrations/Migrations/](SqlServerMigrations/Migrations/) | New: the `SqlServerInitialCreate` migration and its snapshot, generated from the current model. Columns use `datetimeoffset`, `uniqueidentifier`, `nvarchar(n)` and identity types. |
+| [Quotes.Tests.SqlServer/Quotes.Tests.SqlServer.csproj](Quotes.Tests.SqlServer/Quotes.Tests.SqlServer.csproj) | New: the xUnit project. It references `Testcontainers.MsSql` 4.17.0 and the SQL Server provider 10.0.11, and links the Task 6 `FakeClock` and `ResponseAssertions` files instead of copying them. |
+| [Infrastructure/SqlServerContainerFixture.cs](Quotes.Tests.SqlServer/Infrastructure/SqlServerContainerFixture.cs) | New: starts one SQL Server 2022 container for the whole suite and stops it afterward. Gives each test its own database name. |
+| [Infrastructure/SqlServerQuotesApiFactory.cs](Quotes.Tests.SqlServer/Infrastructure/SqlServerQuotesApiFactory.cs) | New: a `WebApplicationFactory<Program>` that configures `UseSqlServer`, selects the SQL Server migrations and installs the fake clock. It drops its database on dispose. |
+| [SqlServerDatabaseSetupTests.cs](Quotes.Tests.SqlServer/SqlServerDatabaseSetupTests.cs) | New: checks the provider, the applied migrations and per-test database isolation. |
+| [SqlServerApiTests.cs](Quotes.Tests.SqlServer/SqlServerApiTests.cs) | New: covers a write/read through the API, a `datetimeoffset` round trip, and refresh-token rotation, replay and concurrent redemption. |
+| `.github/workflows/day3-testcontainers-mssql.yml` (repository root) | New: runs the SQL Server suite on `ubuntu-24.04`. |
+| [Readme.md](Readme.md) | Edited: adds this section. |
+
+Not changed: `Program.cs`, `QuotesDbContext`, the SQLite `Migrations/` folder
+(still identical to the Task 6 copy), the Task 6 `QuotesApiFactory`, and every
+existing test.
+
+### How the SQL Server test host works
+
+- **One container per suite.** `SqlServerContainerFixture` is an xUnit
+  collection fixture (`IAsyncLifetime`). It builds
+  `mcr.microsoft.com/mssql/server:2022-CU27-ubuntu-22.04`. The tag is pinned, so
+  local and CI runs use the same SQL Server build. Every SQL Server test class
+  uses `[Collection("SQL Server")]`, so they share this one container. The
+  connection string comes from `container.GetConnectionString()`.
+- **One database, factory and client per test.** Each test creates its own
+  `SqlServerQuotesApiFactory`. The factory sets `Initial Catalog` to a new
+  `quotes_test_<guid>` name, and each test creates its own `HttpClient`. Each
+  test seeds only the rows it needs. Disposing the factory stops the host and
+  drops that database.
+- **A separate SQL Server migration set.** The API's `Migrations/` were
+  generated for SQLite (`TEXT`, `INTEGER`), so they are not reused. EF Core
+  reads migrations only from the configured migrations assembly. The test
+  host uses
+  `UseSqlServer(cs, sql => sql.MigrationsAssembly("QuotesApi.SqlServerMigrations"))`,
+  so it sees only `SqlServerInitialCreate`. The SQLite history is unchanged.
+- **Normal startup applies the migrations.** `Program.cs` still calls
+  `MigrateAsync()`, which creates the per-test database and applies the SQL
+  Server migration. `EnsureCreated` is not used.
+- **The real pipeline and the Task 6 fake clock.** Only `QuotesDbContext` and
+  `IClock` are replaced. Authentication, authorization policies, endpoints,
+  repositories and `RefreshTokenService` are the app's own code.
+
+### What the SQL Server suite covers
+
+| Test | What it proves |
+| --- | --- |
+| `Startup_NewDatabase_UsesSqlServerProviderAndAppliesSqlServerMigrations` | The provider is `Microsoft.EntityFrameworkCore.SqlServer`, and `@@VERSION` reports SQL Server 2022. `DB_NAME()` is this test's database. `__EFMigrationsHistory` contains only `SqlServerInitialCreate`, with no pending migrations. The columns are `datetimeoffset`, `uniqueidentifier` and `nvarchar`, not SQLite `TEXT`. |
+| `NewFactory_SameContainer_GetsItsOwnEmptyDatabase` | A second factory uses the same server with a different database and sees none of the first factory's rows. |
+| `CreateQuote_ThenReadIt_RoundTripsThroughSqlServer` | Login, `POST /api/quotes`, `GET /api/quotes/{id}` and `GET /api/quotes` all work against SQL Server. Unicode (Tamil) text survives the `nvarchar` columns, and `OwnerId` is saved. |
+| `AddCollectionItem_SubSecondTimeWithOffset_RoundTripsExactlyThroughDatetimeoffset` | A fake-clock time at `+05:30` with seven fractional digits keeps every tick and its offset, both in the response and when read back from `datetimeoffset(7)`. |
+| `Refresh_RotateThenReplayOldToken_RevokesWholeFamilyInSqlServer` | Rotating A to B runs in a SQL Server transaction. Replaying A returns 401 and revokes the whole family, so B also returns 401. The stored `UsedAt`, `RevokedAt` and `ExpiresAt` match the fake clock. |
+| `Refresh_SameTokenTwiceConcurrently_OnlyOneRotationSucceedsAndFamilyIsRevoked` | Two concurrent refreshes with the same token: SQL Server's row lock on the conditional `UPDATE ... WHERE UsedAt IS NULL` lets only one succeed. The other request returns 401 and revokes the family, including the winner's replacement token. |
+
+### Run the suite locally
+
+Docker must be running (Docker Desktop, or any Docker engine that
+Testcontainers can reach). From the folder that contains `QuotesApi.csproj`:
+
+```powershell
+dotnet test Quotes.Tests.SqlServer/Quotes.Tests.SqlServer.csproj
+```
+
+The first run downloads the SQL Server image (about 1.5 GB). The other suites
+do not need Docker:
+
+```powershell
+dotnet test Quotes.Tests.Integration/Quotes.Tests.Integration.csproj   # SQLite, Task 6
+dotnet test Quotes.Tests.Unit/Quotes.Tests.Unit.csproj
+dotnet test QuotesApi.Tests/QuotesApi.Tests.csproj
+```
+
+To regenerate the SQL Server migration after a model change:
+
+```powershell
+dotnet ef migrations add <Name> --project SqlServerMigrations --startup-project SqlServerMigrations --output-dir Migrations
+```
+
+### CI (GitHub Actions)
+
+The workflow is `.github/workflows/day3-testcontainers-mssql.yml` at the
+repository root. It runs on pull requests to `main` that touch this folder,
+and it can also be started manually.
+
+```yaml
+jobs:
+  sql-server-integration-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: DAY3/QuotesAPI/testcontainers-mssql
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      # The xUnit fixture starts the SQL Server 2022 container itself.
+      - run: dotnet test Quotes.Tests.SqlServer/Quotes.Tests.SqlServer.csproj --configuration Release
+```
+
+### Verification results (2026-12-09, Windows 11, .NET SDK 10.0.404)
+
+| Check | Result |
+| --- | --- |
+| Build of `Quotes.Tests.SqlServer` (API, migrations and tests) | Succeeded with 0 errors and no compiler or NuGet warnings. |
+| `dotnet ef migrations has-pending-model-changes` (SQL Server set) | "No changes have been made to the model since the last migration." |
+| `dotnet ef migrations script --idempotent` (SQL Server set) | Generated: 6 `CREATE TABLE` statements (5 tables plus `__EFMigrationsHistory`). |
+| `Quotes.Tests.Integration` (SQLite, Task 6) | **42 passed**, 0 failed, 0 skipped |
+| `Quotes.Tests.Unit` | **60 passed**, 0 failed, 0 skipped |
+| `QuotesApi.Tests` | **36 passed**, 0 failed, 0 skipped |
+| `Quotes.Tests.SqlServer` (6 tests) | **Pending: Docker is not available on this machine.** |
+| GitHub Actions run | **Pending: not pushed yet.** |
+
+**Docker blocker.** This machine has no Docker engine: the `docker` CLI is not
+installed, Docker Desktop is not installed, and WSL is not installed. All 6
+SQL Server tests were discovered and compiled. Each one failed in the fixture
+before any test code ran, with this error:
+
+```
+DotNet.Testcontainers.Builders.DockerUnavailableException : Docker is either not running or misconfigured. Please ensure that Docker is running and that the endpoint is properly configured.
+-------- DotNet.Testcontainers.Builders.DockerUnavailableException : Failed to connect to Docker endpoint at 'npipe://./pipe/docker_engine'.
+Failed!  - Failed:     6, Passed:     0, Skipped:     0, Total:     6, Duration: 61 ms - Quotes.Tests.SqlServer.dll (net10.0)
+```
+
+The SQL Server run is first expected to complete in GitHub Actions, or locally
+once Docker is installed.
+
+**Dependency note.** `Microsoft.Data.SqlClient` brings in
+`System.Security.Cryptography.Pkcs` 9.0.11, which has known vulnerabilities
+(NU1902 and NU1903). Both new projects pin it to 10.0.16.
+
+---
+
+## Day 3 Task 6 (previous): Integration Testing with WebApplicationFactory
 
 `Quotes.Tests.Integration` runs the real API in memory with
 `WebApplicationFactory<Program>` and sends HTTP requests through the full

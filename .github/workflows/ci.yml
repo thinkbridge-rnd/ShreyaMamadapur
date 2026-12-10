@@ -9,59 +9,130 @@ on:
 permissions:
   contents: read
 
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+
 defaults:
   run:
     working-directory: DAY4/QuotesAPI/wireCI
 
 jobs:
   build-and-test:
+    # Required by the "Require QuotesAPI CI on main" ruleset: keep this name.
     name: QuotesAPI build, tests and coverage
-    runs-on: ubuntu-latest
+    # Linux runner: Docker is preinstalled, and the SQL Server image is a Linux image.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
+
+      # Quotes.Tests.SqlServer uses Testcontainers: its xUnit fixture starts
+      # SQL Server 2022 itself, so no service container is declared here.
+      - name: Check Docker for Testcontainers
+        run: |
+          docker version
+          docker info --format 'Docker engine {{.ServerVersion}} ({{.OSType}}/{{.Architecture}})'
+
       - run: dotnet restore
+
       - run: dotnet build --no-restore
+
       - name: Test and collect coverage
         id: tests
         run: dotnet test --no-build --logger "trx;LogFileName=test-results.trx" --collect:"XPlat Code Coverage"
+
       - name: Upload test results and coverage
         if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         uses: actions/upload-artifact@v4
         with:
           name: quotesapi-test-results-and-coverage
           path: |
-            DAY4/QuotesAPI/wireCI/**/TestResults/**/*.trx
-            DAY4/QuotesAPI/wireCI/**/TestResults/**/coverage.cobertura.xml
+            DAY4/QuotesAPI/wireCI/*/TestResults/**/*.trx
+            DAY4/QuotesAPI/wireCI/*/TestResults/**/coverage.cobertura.xml
           if-no-files-found: error
-      - name: Require at least 70% line coverage
+
+      - name: Check test reports and require 70% line coverage
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
         run: |
           python3 - <<'PY'
+          import os
           from pathlib import Path
           from xml.etree import ElementTree
 
-          reports = sorted(Path('.').glob('*/TestResults/**/coverage.cobertura.xml'))
-          if not reports:
-              raise SystemExit('No Cobertura coverage reports found.')
+          TEST_PROJECTS = [
+              'QuotesApi.Tests',
+              'Quotes.Tests.Unit',
+              'Quotes.Tests.Integration',
+              'Quotes.Tests.SqlServer',
+          ]
+          TRX = '{http://microsoft.com/schemas/VisualStudio/TeamTest/2010}'
+          errors = []
+          summary = ['| Test project | Total | Executed | Passed | Failed | Not executed |',
+                     '| --- | ---: | ---: | ---: | ---: | ---: |']
+          lines, covered = set(), set()
+          totals = dict(total=0, passed=0)
 
-          # Count each source line once across all test projects.
-          lines = set()
-          covered = set()
-          for report in reports:
-              root = ElementTree.parse(report).getroot()
-              for cls in root.findall('./packages/package/classes/class'):
-                  for line in cls.findall('./lines/line'):
-                      key = (cls.attrib['filename'], int(line.attrib['number']))
-                      lines.add(key)
-                      if int(line.attrib['hits']) > 0:
-                          covered.add(key)
+          for project in TEST_PROJECTS:
+              results = Path(project) / 'TestResults'
+              trx_files = sorted(results.glob('**/test-results.trx'))
+              # The TRX logger also copies the coverage attachment under TestResults/*/In/,
+              # so compare by content: each project must produce exactly one report.
+              by_content = {p.read_bytes(): p for p in sorted(results.glob('**/coverage.cobertura.xml'))}
+              cobertura_files = list(by_content.values())
+              if len(trx_files) != 1:
+                  errors.append(f'{project}: expected 1 TRX report, found {len(trx_files)}.')
+              if len(cobertura_files) != 1:
+                  errors.append(f'{project}: expected 1 Cobertura report, found {len(cobertura_files)}.')
+
+              for trx in trx_files:
+                  c = ElementTree.parse(trx).getroot().find(f'{TRX}ResultSummary/{TRX}Counters').attrib
+                  total, executed, passed, failed = (int(c[k]) for k in ('total', 'executed', 'passed', 'failed'))
+                  not_executed = total - executed
+                  summary.append(f'| {project} | {total} | {executed} | {passed} | {failed} | {not_executed} |')
+                  totals['total'] += total
+                  totals['passed'] += passed
+                  if executed == 0:
+                      errors.append(f'{project}: no tests ran.')
+                  if failed or not_executed or passed != total:
+                      errors.append(f'{project}: {failed} failed and {not_executed} not executed of {total}.')
+
+              for report in cobertura_files:
+                  root = ElementTree.parse(report).getroot()
+                  sources = [s.text for s in root.findall('./sources/source') if s.text]
+                  for cls in root.findall('./packages/package/classes/class'):
+                      name = cls.attrib['filename']
+                      path = next((os.path.join(s, name) for s in sources
+                                   if os.path.exists(os.path.join(s, name))), name)
+                      source_file = os.path.normpath(os.path.abspath(path))
+                      # One key per source line, so a line run by several suites counts once.
+                      for line in cls.findall('./lines/line'):
+                          key = (source_file, int(line.attrib['number']))
+                          lines.add(key)
+                          if int(line.attrib['hits']) > 0:
+                              covered.add(key)
 
           if not lines:
-              raise SystemExit('The coverage reports contain no executable lines.')
+              errors.append('The coverage reports contain no executable lines.')
+              coverage = 0.0
+          else:
+              coverage = len(covered) / len(lines)
+              if len(covered) * 100 < len(lines) * 70:
+                  errors.append(f'Combined line coverage {coverage:.2%} is below 70%.')
 
-          print(f'Line coverage: {len(covered) / len(lines):.2%} ({len(covered)}/{len(lines)})')
-          if len(covered) * 100 < len(lines) * 70:
-              raise SystemExit('Line coverage is below 70%.')
+          summary.append(f"| **All suites** | **{totals['total']}** | | **{totals['passed']}** | | |")
+          summary.append('')
+          summary.append(f'Combined line coverage (each source line counted once): '
+                         f'**{coverage:.2%}** ({len(covered)}/{len(lines)} lines)')
+          text = '\n'.join(summary)
+          print(text)
+          with open(os.environ.get('GITHUB_STEP_SUMMARY', os.devnull), 'a') as out:
+              out.write('## QuotesAPI tests and coverage\n\n' + text + '\n')
+
+          if errors:
+              raise SystemExit('\n'.join(errors))
           PY

@@ -17,7 +17,7 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.11" />
   </ItemGroup>
 
-  <!-- The test projects live in subfolders; keep their files out of the API build. -->
+  <!-- The test and migration projects live in subfolders; keep their files out of the API build. -->
   <ItemGroup>
     <Compile Remove="QuotesApi.Tests/**" />
     <Content Remove="QuotesApi.Tests/**" />
@@ -28,6 +28,13 @@
     <Compile Remove="Quotes.Tests.Integration/**" />
     <Content Remove="Quotes.Tests.Integration/**" />
     <None Remove="Quotes.Tests.Integration/**" />
+    <Compile Remove="Quotes.Tests.SqlServer/**" />
+    <Content Remove="Quotes.Tests.SqlServer/**" />
+    <None Remove="Quotes.Tests.SqlServer/**" />
+    <!-- SQL Server migrations are a separate project; the API keeps its SQLite migrations. -->
+    <Compile Remove="SqlServerMigrations/**" />
+    <Content Remove="SqlServerMigrations/**" />
+    <None Remove="SqlServerMigrations/**" />
   </ItemGroup>
 
 </Project>
