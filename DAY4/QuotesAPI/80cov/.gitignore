@@ -1,0 +1,5 @@
+bin/
+obj/
+quotes.db
+quotes.db-wal
+quotes.db-shm

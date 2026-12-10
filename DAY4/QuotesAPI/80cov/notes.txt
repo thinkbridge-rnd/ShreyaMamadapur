@@ -1,0 +1,41 @@
+Day 3 Task3: Lock down the API end-to-end
+
+| Request | Expected result |
+| --- | --- |
+| No token on a protected route | `401 Unauthorized` |
+| Valid token without the required permission | `403 Forbidden` |
+| Valid token with the required permission on a successful quote creation | `200 OK` |
+| Expired access token on a protected route | `401 Unauthorized` |
+| Replacement refresh token from a revoked family | `401 Unauthorized` |
+
+
+Internal login
+  └─► Get an access token and refresh token A
+
+Use A to refresh
+  └─► API marks A as used and issues a new access token + refresh token B
+      Both database changes happen together.
+
+Someone tries A again
+  └─► API detects reuse, revokes the whole refresh-token family, returns 401
+
+Try B after that
+  └─► B belongs to the revoked family, so it also gets 401
+
+
+| Integration test | Expected |
+|---|---|
+| No access token on a protected route | `401` |
+| Valid token without the required permission | `403` |
+| Valid token with permission to create a quote | `200` |
+| Expired access token on a protected route | `401` |
+| Refresh token from a revoked family | `401` |
+
+
+| Test | What to try | Expected |
+|---|---|---|
+| Anonymous | Create a quote without an access token | `401` |
+| Wrong policy | Create a quote with a valid internal access token missing `quotes.write` | `403` |
+| Right policy | Create a quote with a valid internal access token containing `quotes.write` | `200` |
+| Expired token | Create a quote with an expired access token | `401` |
+| Revoked refresh chain | Use refresh token B after replaying A | `401` |
