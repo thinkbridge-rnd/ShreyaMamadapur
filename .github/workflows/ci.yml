@@ -41,8 +41,8 @@ jobs:
         with:
           name: quotesapi-test-results-and-coverage
           path: |
-            QuotesAPI/wireCI/*/TestResults/**/*.trx
-            QuotesAPI/wireCI/*/TestResults/**/coverage.cobertura.xml
+            DAY4/QuotesAPI/wireCI/*/TestResults/**/*.trx
+            DAY4/QuotesAPI/wireCI/*/TestResults/**/coverage.cobertura.xml
           if-no-files-found: error
 
       - name: Verify all suites ran and enforce 70% line coverage
