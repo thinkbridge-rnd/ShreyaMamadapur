@@ -1,0 +1,106 @@
+name: QuotesAPI CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: QuotesAPI/wireCI
+
+jobs:
+  build-and-test:
+    name: QuotesAPI build, tests and coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Check Docker for SQL Server Testcontainers
+        run: docker version
+
+      - run: dotnet restore
+      - run: dotnet build --no-restore
+
+      - name: Run tests and collect coverage
+        id: tests
+        run: dotnet test --no-build --logger "trx;LogFileName=test-results.trx" --collect:"XPlat Code Coverage"
+
+      - name: Upload test results and coverage
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: quotesapi-test-results-and-coverage
+          path: |
+            QuotesAPI/wireCI/*/TestResults/**/*.trx
+            QuotesAPI/wireCI/*/TestResults/**/coverage.cobertura.xml
+          if-no-files-found: error
+
+      - name: Verify all suites ran and enforce 70% line coverage
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+
+          projects = (
+              'QuotesApi.Tests',
+              'Quotes.Tests.Unit',
+              'Quotes.Tests.Integration',
+              'Quotes.Tests.SqlServer',
+          )
+          trx_ns = {'trx': 'http://microsoft.com/schemas/VisualStudio/TeamTest/2010'}
+          executable_lines = set()
+          covered_lines = set()
+
+          for project in projects:
+              results = Path(project) / 'TestResults'
+              trx_files = list(results.rglob('test-results.trx'))
+              reports = {path.read_bytes() for path in results.rglob('coverage.cobertura.xml')}
+
+              if len(trx_files) != 1 or len(reports) != 1:
+                  raise SystemExit(f'{project}: expected one TRX and one unique coverage report.')
+
+              counters = ET.parse(trx_files[0]).find('trx:ResultSummary/trx:Counters', trx_ns)
+              if counters is None:
+                  raise SystemExit(f'{project}: missing test counters.')
+
+              total = int(counters.attrib['total'])
+              passed = int(counters.attrib['passed'])
+              if total == 0 or passed != total:
+                  raise SystemExit(f'{project}: {passed}/{total} tests passed.')
+              print(f'{project}: {passed}/{total} tests passed.')
+
+              report = ET.fromstring(next(iter(reports)))
+              sources = [Path(node.text) for node in report.findall('./sources/source') if node.text]
+
+              for cls in report.findall('./packages/package/classes/class'):
+                  filename = Path(cls.attrib['filename'])
+                  source_file = next(
+                      (source / filename for source in sources if (source / filename).is_file()),
+                      filename,
+                  ).resolve()
+
+                  for line in cls.findall('./lines/line'):
+                      key = (source_file, int(line.attrib['number']))
+                      executable_lines.add(key)
+                      if int(line.attrib['hits']) > 0:
+                          covered_lines.add(key)
+
+          if not executable_lines:
+              raise SystemExit('Coverage reports contain no executable lines.')
+
+          covered = len(covered_lines)
+          total = len(executable_lines)
+          print(f'Combined line coverage: {covered / total:.2%} ({covered}/{total} lines)')
+          if covered * 100 < total * 70:
+              raise SystemExit('Combined line coverage is below 70%.')
+          PY

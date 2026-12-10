@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Integration tests that run the real API against SQL Server 2022 in a Docker
+       container started by Testcontainers. Docker must be running. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.0" />
+    <!-- Same EF Core version as the API's SQLite provider. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.0.11" />
+    <!-- Microsoft.Data.SqlClient brings in 9.0.11, which has known vulnerabilities (NU1902/NU1903). -->
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="Testcontainers.MsSql" Version="4.17.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <Using Include="QuotesApi" />
+    <Using Include="System.Net" />
+    <Using Include="System.Net.Http.Json" />
+  </ItemGroup>
+
+  <!-- Shared with the SQLite suite: the Task 6 fake clock and the response shapes. -->
+  <ItemGroup>
+    <Compile Include="..\Quotes.Tests.Integration\Infrastructure\FakeClock.cs" Link="Infrastructure\FakeClock.cs" />
+    <Compile Include="..\Quotes.Tests.Integration\Infrastructure\ResponseAssertions.cs" Link="Infrastructure\ResponseAssertions.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\QuotesApi.csproj" />
+    <ProjectReference Include="..\SqlServerMigrations\QuotesApi.SqlServerMigrations.csproj" />
+  </ItemGroup>
+
+</Project>
